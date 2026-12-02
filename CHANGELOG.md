@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 新增 `/channels` 命令（终端）：渠道管理面板——列出全部渠道（含已禁用）、新增绑定（自动编号建议名）、删除（确认后重启生效）、换绑（覆盖同名凭据）、查看明细与最近报错；面板打开期间每 3 秒自动刷新状态。
 - 渠道运行状态现在区分「在线/连接中/错误/已停止」并附带最近错误原因（如凭据无效、网络失败），此前飞书渠道内部重试时永远显示在线。
+- Release 新增 Linux ARM64 命令行产物（`yomi-<版本>-aarch64-unknown-linux-gnu.tar.gz`）：树莓派、ARM 服务器等 aarch64 Linux 设备可直接下载使用。
 
 ### Changed
 
