@@ -167,14 +167,14 @@ tool error 喂回 agent。示例：`examples/tools/stock_quote/`（python，
 ## 飞书卡片触发器
 
 `<data_dir>/channels/feishu_card_triggers/<名>` 一个带执行位的文件
-就是一只触发器：卡片按钮的 value 写 `{"action":"ext_<名>", ...}`，
-用户点击按钮即执行（按名路由，一个按钮一个处理器）。执行位开关与
-hook 相同；命名约束字符集同 tools（字母开头 `[a-zA-Z0-9_-]`），长度
-上限 128（名字不进模型，非 provider 约束）。点击未注册的名字会回
-一条"未知触发器"提示。
+就是一只触发器：卡片组件 `behaviors` 里写 `{"action":"ext_<名>"}`，用户
+点击即执行（按名路由，一个组件一个处理器）。执行位开关与 hook 相同；
+命名约束字符集同 tools（字母开头 `[a-zA-Z0-9_-]`），长度上限 128。点击
+未注册的名字会回一条"未知触发器"提示。
 
-发卡不用 yomi 参与：用同一个 bot 的任意方式发卡即可（如 lark-cli
-发 interactive 消息），按钮回调按应用投递，天然回到 daemon。
+发卡不用 yomi 参与：用同一个 bot 的任意方式发卡即可（如 lark-cli 发
+interactive 消息），回调按应用投递，天然回到 daemon。卡片怎么写、三种
+组件的触发方式与最小可用示例，见 `yomi doc card-triggers`。
 
 **stdin**（单行 JSON，契约只增不改）：
 
@@ -182,13 +182,17 @@ hook 相同；命名约束字符集同 tools（字母开头 `[a-zA-Z0-9_-]`）�
 {"event":"card_trigger","name":"publish","channel":"feishu",
  "operator_open_id":"ou_…","operator_union_id":null,
  "chat_id":"oc_…","message_id":"om_…","token":"c-…",
- "value":{"action":"ext_publish","id":1}}
+ "value":{"action":"ext_publish","id":1},
+ "inputs":{"tag":"button","name":"submit","form_value":{"reason":"…"}}}
 ```
+
+`inputs` 是回调 `action` 对象的原文（表单值 `form_value`、独立输入框
+`input_value`、选择 `option`/`options`、复选 `checked`），形状归飞书、
+内核不解读。
 
 **改卡**：`token` 是回调 token，点击后 30 分钟内可用「延时更新消息
 卡片」接口原地改卡；窗口期外用 `message_id` 调「更新消息卡片」接口
-（须发卡应用的身份）。凭证不进 stdin，脚本自行经 lark-cli /
-OpenAPI 调用。`value` 全文透传——发卡时塞进去的 id、状态都在
+（须发卡应用的身份）。`value` 全文透传——发卡时塞进去的 id、状态都在
 里面；要关联会话自己把 sid 塞进 value，脚本再调
 `yomi session send`。
 
@@ -198,8 +202,11 @@ at-least-once，有副作用的脚本自行幂等。
 
 **权限与安全**：点击不过 channel 用户闸（`blocked_users` /
 `allowed_users` / `chat_users` 不拦 `ext_`）——权限归触发器脚本自管，拿
-`operator_open_id` 自行判断。`value` 是聊天成员可影响的输入，脚本
-把它当不可信数据（别直接拼进 shell 命令 / SQL）。
+`operator_open_id` 自行判断。`value` 与 `inputs` 都是聊天成员可影响
+的内容，当不可信数据处理（别直接拼进 shell 命令 / SQL）。凭证可以经
+`inputs` 进 stdin：内核不把它写进日志，脚本自行保证不打印、不落明文
+——脚本的 stdout/stderr 会进触发器日志（stderr 截 64KB），别 `echo`
+stdin；组件的 `value` 也别放凭证。
 
 ## 与 skill 的分工
 
