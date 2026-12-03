@@ -153,6 +153,10 @@ pub(crate) fn check_api_resp(resp: serde_json::Value) -> Result<serde_json::Valu
     Ok(resp)
 }
 
+/// ws endpoint 已知的瞬时业务码（HTTP 200 + 业务码形态）：
+/// 99991400 = request trigger frequency limit（平台限流）。
+const TRANSIENT_WS_CODES: &[i64] = &[99991400];
+
 /// `ws_endpoint` 失败的可重试性：决定 receiver 是否把这次失败锁存为
 /// 探活「明确失败」（`note_ready(false)`）。瞬时错误（网络抖动、5xx）
 /// 锁存会让 `await_ready` 立刻判死，而 receiver 的退避重试本可成功——
@@ -609,10 +613,15 @@ impl FeishuAdapter {
             // 网络层失败（连不上/超时）：瞬时，重试可愈。
             .map_err(|e| WsEndpointError::transient(api_err("ws endpoint request", e)))?;
 
-        // HTTP 状态先行分流：5xx 是平台侧故障（可重试）；4xx 是请求/
-        // 凭据被明确拒绝（重试无意义）。
+        // HTTP 状态先行分流：5xx 是平台侧故障（可重试）；429 限流 /
+        // 408 超时 / 407 代理鉴权（部署环境问题，与凭据无关）是瞬时
+        // 故障（重试可愈）；其余 4xx 是请求/凭据被明确拒绝。
         let status = resp.status();
-        if status.is_server_error() {
+        if status.is_server_error()
+            || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+            || status == reqwest::StatusCode::REQUEST_TIMEOUT
+            || status == reqwest::StatusCode::PROXY_AUTHENTICATION_REQUIRED
+        {
             return Err(WsEndpointError::transient(api_err(
                 "ws endpoint",
                 format!("HTTP {status}"),
@@ -632,10 +641,24 @@ impl FeishuAdapter {
             // 锁存会把一次抖动误判成凭据死刑。
             .map_err(|e| WsEndpointError::transient(api_err("ws endpoint parse", e)))?;
 
-        if body["code"].as_i64().unwrap_or(-1) != 0 {
-            // 业务码非 0：该 endpoint 的业务拒绝几乎只有凭据一类
+        let Some(code) = body["code"].as_i64() else {
+            // 2xx 却没有 code 字段：响应被中间层（代理/WAF）改写，
+            // 协议异常而非凭据问题，按瞬时分流。
+            return Err(WsEndpointError::transient(api_err(
+                "ws endpoint",
+                "missing code in response body",
+            )));
+        };
+        if code != 0 {
+            // 飞书的限流走 200+业务码而非 HTTP 429——已知瞬时码必须
+            // 放行重试，否则一次限流被 set-once 锁存放大成永久死刑。
+            if TRANSIENT_WS_CODES.contains(&code) {
+                return Err(WsEndpointError::transient(ChannelError::Platform(format!(
+                    "ws endpoint transient error (code {code})"
+                ))));
+            }
+            // 其余业务码非 0：该 endpoint 的业务拒绝几乎只有凭据一类
             // （app_id/app_secret 无效），按明确失败锁存。
-            let code = body["code"].as_i64().unwrap_or(-1);
             let msg = body["msg"]
                 .as_str()
                 .filter(|s| !s.is_empty())
