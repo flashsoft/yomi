@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 新增 `/channels` 命令（终端）：渠道管理面板——列出全部渠道（含已禁用）、新增绑定（自动编号建议名）、删除（确认后重启生效）、换绑（覆盖同名凭据）、查看明细与最近报错；面板打开期间每 3 秒自动刷新状态。
 - 渠道运行状态现在区分「在线/连接中/错误/已停止」并附带最近错误原因（如凭据无效、网络失败），此前飞书渠道内部重试时永远显示在线。
+- 浏览器可以直连 daemon 的 ws 监听：鉴权 token 可放在子协议 `yomi.auth.<token>` 里（浏览器无法给 WebSocket 设请求头），服务端回显 `yomi.v1`；带 `Authorization` 头的客户端行为不变。
 
 ### Changed
 
