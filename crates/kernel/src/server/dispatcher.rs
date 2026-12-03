@@ -82,13 +82,14 @@ impl KernelServer {
 
             // ── Config ───────────────────────────────────────────────────
             ReqMethod::GetConfig => {
-                let path = self
-                    .config_path
-                    .clone()
-                    .unwrap_or_else(crate::config::Config::write_path);
+                // 读路径与写路径同源：store.path() 是配置路径的唯一事实
+                // 源（YOMI_CONFIG 指向不存在文件时，旧的 discover/write
+                // 双链会 set 写 A、get 读 B）。
                 rpc_body(
                     "get_config_failed",
-                    crate::config::Config::get_kernel_config_from(&path),
+                    crate::config::Config::get_kernel_config_from(
+                        self.kernel.config_store().path(),
+                    ),
                 )
             }
             ReqMethod::SetConfig { content } => {
@@ -180,10 +181,8 @@ impl KernelServer {
                 }
             }
             ReqMethod::ChannelListConfig => {
-                let path = self
-                    .config_path
-                    .clone()
-                    .unwrap_or_else(crate::config::Config::write_path);
+                // 与 Get/SetConfig 同源：store.path() 是配置路径唯一事实源。
+                let path = self.kernel.config_store().path().to_path_buf();
                 let joined = tokio::task::spawn_blocking(move || {
                     crate::channels::bind::list_channel_configs(&path)
                 })
@@ -203,10 +202,7 @@ impl KernelServer {
             ReqMethod::ChannelRemove { name } => {
                 // 先取消同名在途会话，防止渠道删除后又被在途 QR 流程写回。
                 self.kernel.bind_sessions.cancel_by_channel_name(&name);
-                let path = self
-                    .config_path
-                    .clone()
-                    .unwrap_or_else(crate::config::Config::write_path);
+                let path = self.kernel.config_store().path().to_path_buf();
                 let joined = tokio::task::spawn_blocking(move || {
                     crate::channels::bind::remove_channel(&path, &name)
                 })

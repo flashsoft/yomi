@@ -12285,9 +12285,9 @@ async fn build_reload_test_kernel(dir: &std::path::Path, content: &str) -> Arc<K
     let mut config = crate::config::Config::from_file(&path).unwrap();
     config.apply_env_overrides();
     config.finalize();
-    std::env::set_var("YOMI_CONFIG", &path);
+    let config_env = crate::config::EnvGuard::set("YOMI_CONFIG", &path);
     let kernel = crate::build_kernel(&config, false).await.unwrap();
-    std::env::remove_var("YOMI_CONFIG");
+    drop(config_env);
     kernel
 }
 
@@ -12633,7 +12633,8 @@ async fn reload_config_warns_and_stops_channels_when_config_file_deleted() {
     let _guard = crate::config::env_test_lock();
     // data_dir 走 env override：配置文件保持「无 data_dir 行」的默认
     // 形态——否则删文件先撞 C 类（data_dir）拒绝，走不到收敛路径。
-    std::env::set_var("YOMI_DATA_DIR", tmp.path());
+    // EnvGuard 兜底清理：断言 panic 也不会把脏 env 泄漏给后续测试。
+    let _data_dir_env = crate::config::EnvGuard::set("YOMI_DATA_DIR", tmp.path());
     let path = tmp.path().join("config.toml");
     std::fs::write(
         &path,
@@ -12644,9 +12645,9 @@ async fn reload_config_warns_and_stops_channels_when_config_file_deleted() {
     let mut config = crate::config::Config::from_file(&path).unwrap();
     config.apply_env_overrides();
     config.finalize();
-    std::env::set_var("YOMI_CONFIG", &path);
+    let config_env = crate::config::EnvGuard::set("YOMI_CONFIG", &path);
     let kernel = crate::build_kernel(&config, false).await.unwrap();
-    std::env::remove_var("YOMI_CONFIG");
+    drop(config_env);
     let hub = kernel.channel_manager().expect("hub exists with channels");
     // build_kernel 不起 channel（start_all 在 server 启动路径）——以 mock
     // 工厂把实例拉起（真 feishu adapter 的 receiver 会打真实网络）。
@@ -12686,5 +12687,33 @@ async fn reload_config_warns_and_stops_channels_when_config_file_deleted() {
     );
 
     kernel.stop().await;
-    std::env::remove_var("YOMI_DATA_DIR");
+}
+
+/// 守护故障（review S2）：误删配置文件后 reload 撞 restart-required
+/// 拒绝（`data_dir` 等 C 类字段回落默认）时，错误消息不提「文件不存在」
+/// ——用户被误导去查自己根本没改过的字段。拒绝消息必须带上缺文件
+/// 警示这个根因。
+#[tokio::test]
+async fn reload_config_restart_required_mentions_missing_file() {
+    let _guard = crate::config::env_test_lock();
+    let tmp = tempfile::TempDir::new().unwrap();
+    // data_dir 必须来自文件（删文件才会 C 类回落默认）：隔离宿主
+    // 进程可能带进来的 YOMI_DATA_DIR override。
+    let _data_dir_env = crate::config::EnvGuard::remove("YOMI_DATA_DIR");
+    // data_dir 写在文件里（不走 env override）：删文件即 C 类回落默认。
+    let base = format!("data_dir = \"{}\"\n", tmp.path().display());
+    let kernel = build_reload_test_kernel(tmp.path(), &base).await;
+    let path = tmp.path().join("config.toml");
+
+    std::fs::remove_file(&path).unwrap();
+    let err = kernel.reload_config().await.unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("not found"),
+        "rejection must name the missing file as the root cause: {msg}"
+    );
+    assert!(msg.contains("require a daemon restart"), "{msg}");
+    assert!(msg.contains("data_dir"), "{msg}");
+
+    kernel.stop().await;
 }
