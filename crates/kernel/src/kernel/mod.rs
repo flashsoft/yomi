@@ -385,8 +385,21 @@ impl Kernel {
         let store = &self.config_store;
         let _guard = store.reload_lock().await;
         let plan = store.prepare_reload()?;
+        // 配置文件缺失（被删/从未存在）时按空内容收敛到默认配置——
+        // 语义保留，但必须如实警示：删文件会停掉全部 channel，
+        // 不能无声无息。
+        let file_warning = plan.file_missing.then(|| {
+            format!(
+                "config file {} not found; converged to built-in defaults",
+                store.path().display()
+            )
+        });
         if plan.diff.is_empty() {
-            return Ok(serde_json::json!({ "changed": false }));
+            let mut resp = serde_json::json!({ "changed": false });
+            if let Some(w) = file_warning {
+                resp["warning"] = serde_json::Value::String(w);
+            }
+            return Ok(resp);
         }
 
         let mut restart_required = plan.diff.restart_required.clone();
@@ -407,9 +420,10 @@ impl Kernel {
 
         let mut applied: Vec<&str> = Vec::new();
         if plan.diff.channels_changed {
-            let hub = self.channel_manager.clone().ok_or_else(|| {
-                KernelError::config("channel manager unavailable for reload")
-            })?;
+            let hub = self
+                .channel_manager
+                .clone()
+                .ok_or_else(|| KernelError::config("channel manager unavailable for reload"))?;
             let weak = self.self_weak.get().cloned().ok_or_else(|| {
                 KernelError::config("config reload unavailable: kernel self-reference not set")
             })?;
@@ -425,29 +439,42 @@ impl Kernel {
                     tracing::warn!(error = %re, "reload rollback: channel reconcile failed");
                     rollback_failures.push(format!("instance rollback failed: {re}"));
                 }
-                if let Err(re) = store.rollback_disk() {
-                    tracing::warn!(error = %re, "reload rollback: disk restore failed");
-                    rollback_failures.push(format!("disk rollback failed: {re}"));
+                // 被拒的盘上内容（用户草稿 / bind 新凭据）由 rollback_disk
+                // 备份成 .bak——路径写进错误消息，用户的编辑成果不丢。
+                let mut backup_note = String::new();
+                match store.rollback_disk() {
+                    Ok(Some(backup)) => {
+                        backup_note =
+                            format!("; rejected config backed up to {}", backup.display());
+                    }
+                    Ok(None) => {}
+                    Err(re) => {
+                        tracing::warn!(error = %re, "reload rollback: disk restore failed");
+                        rollback_failures.push(format!("disk rollback failed: {re}"));
+                    }
                 }
                 if rollback_failures.is_empty() {
                     return Err(KernelError::config(format!(
-                        "reload apply failed, rolled back to previous config: {e}"
+                        "reload apply failed, rolled back to previous config: {e}{backup_note}"
                     )));
                 }
                 return Err(KernelError::config(format!(
                     "reload apply failed: {e}; ROLLBACK INCOMPLETE ({}) — \
-                     running state may diverge from disk, restart recommended",
+                     running state may diverge from disk, restart recommended{backup_note}",
                     rollback_failures.join("; ")
                 )));
             }
             applied.push("channels");
         }
 
-        let response = serde_json::json!({
+        let mut response = serde_json::json!({
             "changed": true,
             "applied": applied,
             "pending_restart": plan.diff.pending_restart,
         });
+        if let Some(w) = file_warning {
+            response["warning"] = serde_json::Value::String(w);
+        }
         store.commit(plan);
         Ok(response)
     }
@@ -708,7 +735,9 @@ impl Kernel {
             kv_cache: storage.kv_cache(),
             channel_manager,
             ext_routes: dashmap::DashMap::new(),
-            bind_sessions: crate::channels::bind::BindSessions::new(),
+            bind_sessions: crate::channels::bind::BindSessions::with_config_store(
+                config_store.clone(),
+            ),
             notification_bus,
             shutdown,
             intake,

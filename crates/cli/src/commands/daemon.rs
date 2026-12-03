@@ -9,6 +9,9 @@ use std::time::Duration;
 pub async fn reload(_global: &GlobalArgs) -> Result<()> {
     let kernel = crate::daemon::connect_strict().await?;
     let result = kernel::client::KernelApi::reload(&kernel).await?;
+    if let Some(warning) = result.get("warning").and_then(serde_json::Value::as_str) {
+        println!("warning: {warning}");
+    }
     if result.get("changed") == Some(&serde_json::Value::Bool(false)) {
         println!("Config unchanged; nothing to reload");
         return Ok(());
